@@ -1,0 +1,532 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Isometric House Viewer - Outer Shell</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      margin: 0;
+      overflow: hidden;
+      background: #141824;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      color: #111827;
+    }
+
+    #hud {
+      position: absolute;
+      top: 16px;
+      left: 16px;
+      padding: 14px 16px;
+      border-radius: 14px;
+      background: rgba(255, 255, 255, 0.95);
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.25);
+      z-index: 10;
+      max-width: 360px;
+      font-size: 13px;
+    }
+
+    #hud h1 {
+      font-size: 15px;
+      margin-bottom: 6px;
+    }
+
+    #hud code {
+      font-size: 11px;
+      background: #f3f4f6;
+      padding: 2px 4px;
+      border-radius: 4px;
+    }
+
+    #log {
+      margin-top: 8px;
+      max-height: 130px;
+      overflow-y: auto;
+      font-size: 12px;
+      line-height: 1.4;
+    }
+
+    #log div {
+      margin-bottom: 2px;
+    }
+  </style>
+</head>
+
+<body>
+  <div id="hud">
+    <h1>🏠 Isometric Shell + Site</h1>
+    <div>
+      <strong>Controls:</strong> drag anywhere to rotate the house & site.
+    </div>
+    <div style="margin-top: 6px;">
+      <strong>Design Params:</strong>
+      <div><code id="design-display"></code></div>
+    </div>
+    <div id="log"></div>
+  </div>
+
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.152.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.152.0/examples/jsm/"
+      }
+    }
+  </script>
+
+  <script type="module">
+    import * as THREE from "three";
+    import { SVGLoader } from "three/addons/loaders/SVGLoader.js";
+
+    // -----------------------------
+    // 1) DESIGN INPUT (mock for now)
+    //    This is what will eventually come from your backend
+    // -----------------------------
+    const designParams = {
+      squareFootage: 2000,
+      bedrooms: 3,
+      bathrooms: 2,
+      style: "modern",
+      state: "CA"
+    };
+
+    document.getElementById("design-display").innerText =
+      JSON.stringify(designParams, null, 2);
+
+    // -----------------------------
+    // 2) HUD logging
+    // -----------------------------
+    const logDiv = document.getElementById("log");
+    function log(msg) {
+      const el = document.createElement("div");
+      el.textContent = "• " + msg;
+      logDiv.appendChild(el);
+      logDiv.scrollTop = logDiv.scrollHeight;
+      console.log(msg);
+    }
+
+    // -----------------------------
+    // 3) State themes & setbacks
+    // -----------------------------
+    const stateThemes = {
+      CA: { light: "#F2E8C9", dark: "#D6C38F" },
+      TX: { light: "#CDE6A5", dark: "#9EC46F" },
+      FL: { light: "#C7F9E8", dark: "#83DFC8" },
+      MN: { light: "#E0F4FF", dark: "#A8D4F2" },
+      NY: { light: "#CDE9D1", dark: "#8FBF95" },
+      DEFAULT: { light: "#E8F3F7", dark: "#C5DDE4" }
+    };
+
+    const stateSetbacks = {
+      CA: { front: 20, rear: 15, side: 5 },
+      FL: { front: 25, rear: 10, side: 7.5 },
+      MN: { front: 30, rear: 30, side: 10 },
+      TX: { front: 25, rear: 10, side: 5 },
+      NY: { front: 25, rear: 20, side: 8 },
+      DEFAULT: { front: 20, rear: 15, side: 5 }
+    };
+
+    // -----------------------------
+    // 4) Three.js scene setup
+    // -----------------------------
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x111827); // deep navy / slate
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setPixelRatio(window.devicePixelRatio);
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    document.body.appendChild(renderer.domElement);
+
+    // Orthographic isometric camera
+    function createOrthoCamera() {
+      const aspect = window.innerWidth / window.innerHeight;
+      const viewSize = 60; // world units (approx feet) vertically visible
+
+      const camera = new THREE.OrthographicCamera(
+        (-viewSize * aspect) / 2,
+        (viewSize * aspect) / 2,
+        viewSize / 2,
+        -viewSize / 2,
+        0.1,
+        1000
+      );
+
+      // True-ish isometric: equal-ish contribution from x,y,z
+      camera.position.set(30, 30, 30);
+      camera.lookAt(0, 0, 0);
+      return camera;
+    }
+
+    let camera = createOrthoCamera();
+
+    // Lights
+    const ambient = new THREE.AmbientLight(0xffffff, 0.9);
+    scene.add(ambient);
+
+    const dirLight = new THREE.DirectionalLight(0xffffff, 0.6);
+    dirLight.position.set(40, 60, 30);
+    scene.add(dirLight);
+
+    // Root group so we can rotate plot + house together
+    const worldGroup = new THREE.Group();
+    scene.add(worldGroup);
+
+    // Optional faint grid (comic style, very subtle)
+    const grid = new THREE.GridHelper(300, 30, 0x374151, 0x1f2933);
+    grid.material.opacity = 0.25;
+    grid.material.transparent = true;
+    grid.rotation.x = Math.PI / 2;
+    worldGroup.add(grid);
+
+    // -----------------------------
+    // 5) SVG loading & normalization
+    // -----------------------------
+    const wallPath =
+      "./public/assets/components/modern/walls/wall-white.svg";
+
+function normalizeWallTo10ft(group) {
+  // 1. Get raw bounding box from SVG paths
+  const box = new THREE.Box3().setFromObject(group);
+  const size = box.getSize(new THREE.Vector3());
+  const center = box.getCenter(new THREE.Vector3());
+
+  // 2. Translate so the SVG is centered on the origin
+  const offset = center.clone().multiplyScalar(-1);
+  group.position.add(offset);
+
+  // 3. Now scale so width exactly = 10 ft
+  if (size.x > 0) {
+    const scale = 10 / size.x;  // targetWidth = 10 units
+    group.scale.set(scale, -scale, scale); // flip SVG Y -> 3D Y
+  }
+
+  // 4. After scaling, recalc box and shift base to y=0
+  const scaledBox = new THREE.Box3().setFromObject(group);
+  const scaledSize = scaledBox.getSize(new THREE.Vector3());
+
+  // Move bottom of wall to y = 0
+  const bottomCorrection = -scaledBox.min.y;
+  group.position.y += bottomCorrection;
+
+  // 5. Final correction: ensure pivot is the EXACT center of 10ft segment
+  const finalBox = new THREE.Box3().setFromObject(group);
+  const finalSize = finalBox.getSize(new THREE.Vector3());
+  const finalCenter = finalBox.getCenter(new THREE.Vector3());
+
+  group.position.x -= finalCenter.x;
+  group.position.z -= finalCenter.z;
+
+  return group;
+}
+
+
+    function loadWallComponent() {
+      return new Promise((resolve, reject) => {
+        const loader = new SVGLoader();
+        loader.load(
+          wallPath,
+          (data) => {
+            const group = new THREE.Group();
+
+            data.paths.forEach((path) => {
+              const shapes = SVGLoader.createShapes(path);
+              shapes.forEach((shape) => {
+                const geometry = new THREE.ShapeGeometry(shape);
+                const material = new THREE.MeshBasicMaterial({
+                  color: 0xffffff,
+                  side: THREE.DoubleSide
+                });
+                const mesh = new THREE.Mesh(geometry, material);
+                group.add(mesh);
+              });
+            });
+
+            normalizeWallTo10ft(group);
+            log("✓ Wall SVG loaded & normalized to 10 ft.");
+            resolve(group);
+          },
+          undefined,
+          (err) => {
+            log("❌ Failed to load wall SVG.");
+            reject(err);
+          }
+        );
+      });
+    }
+
+    // -----------------------------
+    // 6) House footprint calculation
+    // -----------------------------
+    function computeFootprint(design) {
+      const { squareFootage, bedrooms, bathrooms, style } = design;
+
+      // 1) Start with base width from bedroom count
+      let width = 20 + bedrooms * 8; // ft
+      let depth = width * 0.75 + bathrooms * 4; // base depth
+
+      // 2) Adjust for style
+      if (style === "modern") {
+        width *= 1.1;
+      }
+
+      // 3) Adjust to match requested square footage
+      const currentSqFt = width * depth;
+      if (squareFootage && currentSqFt > 0) {
+        const scaleFactor = Math.sqrt(squareFootage / currentSqFt);
+        width *= scaleFactor;
+        depth *= scaleFactor;
+      }
+
+      log(
+        `Footprint (approx): width=${width.toFixed(
+          1
+        )} ft, depth=${depth.toFixed(1)} ft`
+      );
+
+      return { width, depth };
+    }
+
+    function computeSegments(width, depth) {
+      const segmentsWide = Math.max(1, Math.round(width / 10));
+      const segmentsDeep = Math.max(1, Math.round(depth / 10));
+
+      log(`Wall segments: wide=${segmentsWide}, deep=${segmentsDeep}`);
+      return {
+        segmentsWide,
+        segmentsDeep,
+        totalWidth: segmentsWide * 10,
+        totalDepth: segmentsDeep * 10
+      };
+    }
+
+    // -----------------------------
+    // 7) Build shell from wall modules
+    // -----------------------------
+    function buildShell(wallPrototype, segmentsWide, segmentsDeep) {
+      const shell = new THREE.Group();
+
+      const totalWidth = segmentsWide * 10;
+      const totalDepth = segmentsDeep * 10;
+
+      // Helper to compute centered positions
+      const xAt = (i) => (i - (segmentsWide - 1) / 2) * 10;
+      const zAt = (j) => (j - (segmentsDeep - 1) / 2) * 10;
+
+      // FRONT WALL (faces +Z, at front = -totalDepth/2)
+      for (let i = 0; i < segmentsWide; i++) {
+        const w = wallPrototype.clone();
+        w.position.set(xAt(i), 0, -totalDepth / 2);
+        shell.add(w);
+      }
+
+      // BACK WALL (faces -Z, at back = +totalDepth/2)
+      for (let i = 0; i < segmentsWide; i++) {
+        const w = wallPrototype.clone();
+        w.rotation.y = Math.PI;
+        w.position.set(xAt(i), 0, totalDepth / 2);
+        shell.add(w);
+      }
+
+      // LEFT WALL (faces +X, at left = -totalWidth/2)
+      for (let j = 0; j < segmentsDeep; j++) {
+        const w = wallPrototype.clone();
+        w.rotation.y = Math.PI / 2;
+        w.position.set(-totalWidth / 2, 0, zAt(j));
+        shell.add(w);
+      }
+
+      // RIGHT WALL (faces -X, at right = +totalWidth/2)
+      for (let j = 0; j < segmentsDeep; j++) {
+        const w = wallPrototype.clone();
+        w.rotation.y = -Math.PI / 2;
+        w.position.set(totalWidth / 2, 0, zAt(j));
+        shell.add(w);
+      }
+
+      // Slight vertical lift so the house doesn't intersect the plot outline
+      //shell.position.y = 0.01;
+      shell.position.y = 1.5; // lift house off plot
+
+
+      return { shell, totalWidth, totalDepth };
+    }
+
+    // -----------------------------
+    // 8) Comic-book plot (site) with gradient shader
+    // -----------------------------
+    function createSitePlot(totalWidth, totalDepth, stateCode) {
+  const state = stateCode.toUpperCase();
+  const theme = stateThemes[state] || stateThemes.DEFAULT;
+  const setback = stateSetbacks[state] || stateSetbacks.DEFAULT;
+
+  // Add a safety margin to guarantee house never intersects the plot
+  const margin = 5; // feet
+
+  const plotWidth =
+    totalWidth + 2 * (setback.side || 5) + margin;
+
+  const plotDepth =
+    totalDepth + (setback.front || 20) + (setback.rear || 15) + margin;
+
+  log(
+    `Plot size: ${plotWidth.toFixed(1)} x ${plotDepth.toFixed(
+      1
+    )} ft (state ${state})`
+  );
+
+  const geometry = new THREE.PlaneGeometry(plotWidth, plotDepth, 1, 1);
+
+  const groundMaterial = new THREE.ShaderMaterial({
+    uniforms: {
+      color1: { value: new THREE.Color(theme.light) },
+      color2: { value: new THREE.Color(theme.dark) }
+    },
+    vertexShader: `
+      varying vec2 vUv;
+      void main() {
+        vUv = uv;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0);
+      }
+    `,
+    fragmentShader: `
+      varying vec2 vUv;
+      uniform vec3 color1;
+      uniform vec3 color2;
+
+      void main() {
+        vec3 gradient = mix(color1, color2, vUv.y);
+
+        // subtle noise
+        float n = fract(sin(dot(vUv.xy ,vec2(12.9898,78.233))) * 43758.5453);
+        gradient += (n - 0.5) * 0.04;
+
+        gl_FragColor = vec4(gradient, 1.0);
+      }
+    `,
+    side: THREE.DoubleSide
+  });
+
+  const ground = new THREE.Mesh(geometry, groundMaterial);
+
+  // Slight stylized tilt (but much smaller than before)
+  ground.rotation.x = -Math.PI / 2;
+ // ground.rotation.z = THREE.MathUtils.degToRad(-1.5); // reduced tilt
+ ground.rotation.z = THREE.MathUtils.degToRad(-0.5);  // reduced tilt
+
+
+  // Lower ground slightly so walls sit cleanly on top
+ // ground.position.y = -1;  
+
+ ground.position.y = -2;  // place well below the house
+
+  // Comic outline
+  const edges = new THREE.EdgesGeometry(geometry);
+  const lineMat = new THREE.LineBasicMaterial({
+    color: 0x000000,
+    linewidth: 2
+  });
+  const outline = new THREE.LineSegments(edges, lineMat);
+  outline.rotation.copy(ground.rotation);
+  outline.position.copy(ground.position);
+ // outline.position.y += 0.02; // slightly raised to avoid z-fighting
+ outline.position.y = -1.98;
+
+
+  const plotGroup = new THREE.Group();
+  plotGroup.add(ground);
+  plotGroup.add(outline);
+
+  return plotGroup;
+}
+
+
+    // -----------------------------
+    // 9) Assemble everything
+    // -----------------------------
+    async function init() {
+      try {
+        const wall = await loadWallComponent();
+
+        const { width, depth } = computeFootprint(designParams);
+        const {
+          segmentsWide,
+          segmentsDeep,
+          totalWidth,
+          totalDepth
+        } = computeSegments(width, depth);
+
+        const { shell, totalWidth: w, totalDepth: d } = buildShell(
+          wall,
+          segmentsWide,
+          segmentsDeep
+        );
+
+        const plot = createSitePlot(w, d, designParams.state);
+
+        // House sits centered on plot; small offset so front isn't exactly at center
+        shell.position.z += 2;
+
+        worldGroup.add(plot);
+        worldGroup.add(shell);
+
+        log("✓ Scene assembled. Drag to rotate.");
+      } catch (e) {
+        console.error(e);
+      }
+
+      animate();
+    }
+
+    // -----------------------------
+    // 10) Drag-to-rotate interaction
+    // -----------------------------
+    let isDragging = false;
+    let lastX = 0;
+
+    window.addEventListener("mousedown", (e) => {
+      isDragging = true;
+      lastX = e.clientX;
+    });
+
+    window.addEventListener("mouseup", () => {
+      isDragging = false;
+    });
+
+    window.addEventListener("mouseleave", () => {
+      isDragging = false;
+    });
+
+    window.addEventListener("mousemove", (e) => {
+      if (!isDragging) return;
+      const dx = e.clientX - lastX;
+      lastX = e.clientX;
+      worldGroup.rotation.y += dx * 0.01;
+    });
+
+    // -----------------------------
+    // 11) Resize handling
+    // -----------------------------
+    window.addEventListener("resize", () => {
+      renderer.setSize(window.innerWidth, window.innerHeight);
+      camera = createOrthoCamera();
+    });
+
+    // -----------------------------
+    // 12) Render loop
+    // -----------------------------
+    function animate() {
+      requestAnimationFrame(animate);
+      renderer.render(scene, camera);
+    }
+
+    init();
+  </script>
+</body>
+</html>

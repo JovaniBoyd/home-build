@@ -1,0 +1,677 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>HomeBuilder - 3D House Viewer</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+        
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+            background: #111827;
+            overflow: hidden;
+        }
+        
+        #canvas-container {
+            width: 100vw;
+            height: 100vh;
+            position: relative;
+            cursor: grab;
+        }
+        
+        #canvas-container.dragging {
+            cursor: grabbing;
+        }
+        
+        #info-panel {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            background: rgba(255, 255, 255, 0.95);
+            padding: 20px;
+            border-radius: 12px;
+            box-shadow: 0 8px 24px rgba(0,0,0,0.15);
+            max-width: 320px;
+            z-index: 10;
+            backdrop-filter: blur(10px);
+        }
+        
+        h1 {
+            font-size: 20px;
+            margin-bottom: 15px;
+            color: #667eea;
+            font-weight: 600;
+        }
+        
+        .house-info {
+            margin: 12px 0;
+            font-size: 14px;
+            color: #333;
+        }
+        
+        .house-info strong {
+            color: #667eea;
+        }
+        
+        .instruction {
+            margin-top: 15px;
+            padding-top: 15px;
+            border-top: 1px solid #e0e0e0;
+            font-size: 13px;
+            color: #666;
+            line-height: 1.5;
+        }
+        
+        .status {
+            margin: 8px 0;
+            padding: 8px 12px;
+            background: #e8f5e9;
+            border-left: 3px solid #4caf50;
+            border-radius: 4px;
+            font-size: 13px;
+            color: #2e7d32;
+        }
+        
+        #loading-overlay {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background: rgba(0, 0, 0, 0.7);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            z-index: 100;
+            color: white;
+            font-size: 18px;
+            transition: opacity 0.3s;
+        }
+        
+        #loading-overlay.hidden {
+            opacity: 0;
+            pointer-events: none;
+        }
+        
+        .spinner {
+            width: 50px;
+            height: 50px;
+            border: 4px solid rgba(255, 255, 255, 0.3);
+            border-top-color: white;
+            border-radius: 50%;
+            animation: spin 1s linear infinite;
+            margin-right: 15px;
+        }
+        
+        @keyframes spin {
+            to { transform: rotate(360deg); }
+        }
+    </style>
+</head>
+<body>
+    <div id="loading-overlay">
+        <div class="spinner"></div>
+        <span>Loading house components...</span>
+    </div>
+    
+    <div id="canvas-container"></div>
+    
+    <div id="info-panel">
+        <h1>🏡 Modern House</h1>
+        
+        <div class="house-info">
+            <strong>Style:</strong> Modern<br>
+            <strong>Square Footage:</strong> 2,400 sq ft<br>
+            <strong>Stories:</strong> 2<br>
+            <strong>Bedrooms:</strong> 3<br>
+            <strong>State:</strong> California
+        </div>
+        
+        <div id="status-container"></div>
+        
+        <div class="instruction">
+            <strong>🖱️ Controls:</strong><br>
+            • Click and drag to rotate the house<br>
+            • The house will rotate smoothly on release<br>
+            • Touch-friendly for mobile devices
+        </div>
+    </div>
+
+    <script type="importmap">
+    {
+        "imports": {
+            "three": "https://cdn.jsdelivr.net/npm/three@0.152.0/build/three.module.js",
+            "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.152.0/examples/jsm/"
+        }
+    }
+    </script>
+    
+    <script type="module">
+        import * as THREE from 'three';
+        import { SVGLoader } from 'three/addons/loaders/SVGLoader.js';
+        
+        // ============================================
+        // STATE THEMES & SETBACKS
+        // ============================================
+        const stateThemes = {
+            CA: { light: "#F2E8C9", dark: "#D6C38F" },
+            TX: { light: "#CDE6A5", dark: "#9EC46F" },
+            FL: { light: "#C7F9E8", dark: "#83DFC8" },
+            MN: { light: "#E0F4FF", dark: "#A8D4F2" },
+            NY: { light: "#CDE9D1", dark: "#8FBF95" },
+            DEFAULT: { light: "#E8F3F7", dark: "#C5DDE4" }
+        };
+
+        const stateSetbacks = {
+            CA: { front: 20, rear: 15, side: 5 },
+            FL: { front: 25, rear: 10, side: 7.5 },
+            MN: { front: 30, rear: 30, side: 10 },
+            TX: { front: 25, rear: 10, side: 5 },
+            NY: { front: 25, rear: 20, side: 8 },
+            DEFAULT: { front: 20, rear: 15, side: 5 }
+        };
+        
+        // ============================================
+        // HOUSE CONFIGURATION
+        // ============================================
+        const houseConfig = {
+            style: 'modern',
+            squareFootage: 2400,
+            stories: 2,
+            bedrooms: 3,
+            bathrooms: 2,
+            wallHeight: 10,
+            storyHeight: 10,
+            wallLength: 40,
+            wallDepth: 30,
+            roofPitch: 4,
+            state: 'CA',
+            components: {
+                wallPath: './public/assets/components/modern/walls/wall-white.svg',
+                windowPath: './public/assets/components/modern/windows/window-large.svg'
+            }
+        };
+        
+        // ============================================
+        // SCENE SETUP
+        // ============================================
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x111827); // Dark slate background
+        
+        // Isometric camera setup
+        const aspect = window.innerWidth / window.innerHeight;
+        const frustumSize = 50;
+        const camera = new THREE.OrthographicCamera(
+            frustumSize * aspect / -2,
+            frustumSize * aspect / 2,
+            frustumSize / 2,
+            frustumSize / -2,
+            0.1,
+            1000
+        );
+        
+        // Position camera for isometric view
+        camera.position.set(30, 30, 30);
+        camera.lookAt(0, 10, 0);
+        
+        // Renderer
+        const renderer = new THREE.WebGLRenderer({ 
+            antialias: true,
+            alpha: true
+        });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.shadowMap.enabled = true;
+        renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+        document.getElementById('canvas-container').appendChild(renderer.domElement);
+        
+        // ============================================
+        // LIGHTING
+        // ============================================
+        const ambientLight = new THREE.AmbientLight(0xffffff, 0.9);
+        scene.add(ambientLight);
+        
+        const directionalLight = new THREE.DirectionalLight(0xffffff, 0.6);
+        directionalLight.position.set(40, 60, 30);
+        directionalLight.castShadow = true;
+        directionalLight.shadow.camera.left = -50;
+        directionalLight.shadow.camera.right = 50;
+        directionalLight.shadow.camera.top = 50;
+        directionalLight.shadow.camera.bottom = -50;
+        scene.add(directionalLight);
+        
+        // ============================================
+        // SITE PLOT CREATION
+        // ============================================
+        function createSitePlot(houseWidth, houseDepth, stateCode) {
+            const state = stateCode || 'CA';
+            const theme = stateThemes[state] || stateThemes.DEFAULT;
+            const setback = stateSetbacks[state] || stateSetbacks.DEFAULT;
+            
+            const margin = 5;
+            const plotWidth = houseWidth + 2 * (setback.side || 5) + margin;
+            const plotDepth = houseDepth + (setback.front || 20) + (setback.rear || 15) + margin;
+            
+            console.log(`Plot size: ${plotWidth.toFixed(1)} x ${plotDepth.toFixed(1)} ft`);
+            
+            const geometry = new THREE.PlaneGeometry(plotWidth, plotDepth, 1, 1);
+            
+            // Gradient shader material
+            const groundMaterial = new THREE.ShaderMaterial({
+                uniforms: {
+                    color1: { value: new THREE.Color(theme.light) },
+                    color2: { value: new THREE.Color(theme.dark) }
+                },
+                vertexShader: `
+                    varying vec2 vUv;
+                    void main() {
+                        vUv = uv;
+                        gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0);
+                    }
+                `,
+                fragmentShader: `
+                    varying vec2 vUv;
+                    uniform vec3 color1;
+                    uniform vec3 color2;
+                    
+                    void main() {
+                        vec3 gradient = mix(color1, color2, vUv.y);
+                        
+                        // subtle noise
+                        float n = fract(sin(dot(vUv.xy, vec2(12.9898, 78.233))) * 43758.5453);
+                        gradient += (n - 0.5) * 0.04;
+                        
+                        gl_FragColor = vec4(gradient, 1.0);
+                    }
+                `,
+                side: THREE.DoubleSide
+            });
+            
+            const ground = new THREE.Mesh(geometry, groundMaterial);
+            ground.rotation.x = -Math.PI / 2;
+            ground.rotation.z = THREE.MathUtils.degToRad(-0.5);
+            ground.position.y = -2;
+            ground.receiveShadow = true;
+            
+            // Comic book style outline
+            const edges = new THREE.EdgesGeometry(geometry);
+            const lineMat = new THREE.LineBasicMaterial({
+                color: 0x000000,
+                linewidth: 2
+            });
+            const outline = new THREE.LineSegments(edges, lineMat);
+            outline.rotation.copy(ground.rotation);
+            outline.position.copy(ground.position);
+            outline.position.y = -1.98;
+            
+            const plotGroup = new THREE.Group();
+            plotGroup.add(ground);
+            plotGroup.add(outline);
+            
+            return plotGroup;
+        }
+        
+        // ============================================
+        // HOUSE GROUP (for rotation)
+        // ============================================
+        const houseGroup = new THREE.Group();
+        houseGroup.position.y = 1.5; // Lift house off plot
+        scene.add(houseGroup);
+        
+        // ============================================
+        // SVG COMPONENT LOADER
+        // ============================================
+        class SVGComponentLoader {
+            constructor() {
+                this.loader = new SVGLoader();
+                this.cache = new Map();
+            }
+            
+            async loadSVG(path) {
+                if (this.cache.has(path)) {
+                    return this.cache.get(path).clone();
+                }
+                
+                return new Promise((resolve, reject) => {
+                    this.loader.load(
+                        path,
+                        (data) => {
+                            const paths = data.paths;
+                            const group = new THREE.Group();
+                            
+                            paths.forEach((path) => {
+                                const shapes = SVGLoader.createShapes(path);
+                                
+                                shapes.forEach((shape) => {
+                                    const geometry = new THREE.ExtrudeGeometry(shape, {
+                                        depth: 0.2,
+                                        bevelEnabled: false
+                                    });
+                                    
+                                    const material = new THREE.MeshStandardMaterial({
+                                        color: path.color || 0xffffff,
+                                        side: THREE.DoubleSide,
+                                        roughness: 0.7,
+                                        metalness: 0.1
+                                    });
+                                    
+                                    const mesh = new THREE.Mesh(geometry, material);
+                                    mesh.castShadow = true;
+                                    group.add(mesh);
+                                });
+                            });
+                            
+                            // Get bounding box BEFORE centering
+                            const box = new THREE.Box3().setFromObject(group);
+                            const center = box.getCenter(new THREE.Vector3());
+                            
+                            // Move ALL children to center the group at origin
+                            group.children.forEach(child => {
+                                child.position.sub(center);
+                            });
+                            
+                            // Update the group's matrix
+                            group.updateMatrixWorld(true);
+                            
+                            this.cache.set(path, group);
+                            resolve(group.clone());
+                        },
+                        undefined,
+                        (error) => reject(error)
+                    );
+                });
+            }
+        }
+        
+        const svgLoader = new SVGComponentLoader();
+        
+        // ============================================
+        // HOUSE BUILDER
+        // ============================================
+        class HouseBuilder {
+            constructor(config) {
+                this.config = config;
+                this.components = {
+                    walls: [],
+                    windows: [],
+                    roof: null
+                };
+            }
+            
+            async build() {
+                showStatus('Loading wall components...', false);
+                await this.buildWalls();
+                
+                showStatus('Loading window components...', false);
+                await this.buildWindows();
+                
+                showStatus('Building roof...', false);
+                this.buildRoof();
+                
+                showStatus('House loaded successfully!', false);
+                hideLoading();
+            }
+            
+            async buildWalls() {
+                const { wallHeight, storyHeight, wallLength, wallDepth, stories } = this.config;
+                const wallSVG = await svgLoader.loadSVG(this.config.components.wallPath);
+                
+                // Get SVG bounding box to calculate proper scale
+                const box = new THREE.Box3().setFromObject(wallSVG);
+                const size = box.getSize(new THREE.Vector3());
+                
+                // Scale to fit wall dimensions
+                const scaleX = wallLength / size.x;
+                const scaleY = wallHeight / size.y;
+                const scaleZ = 0.01; // Very thin for walls
+                
+                for (let story = 0; story < stories; story++) {
+                    const yOffset = story * storyHeight;
+                    
+                    // Front wall
+                    const frontWall = wallSVG.clone();
+                    frontWall.scale.set(scaleX, scaleY, scaleZ);
+                    frontWall.rotation.y = 0;
+                    frontWall.position.set(0, yOffset + wallHeight / 2, wallDepth / 2);
+                    houseGroup.add(frontWall);
+                    this.components.walls.push(frontWall);
+                    
+                    // Back wall
+                    const backWall = wallSVG.clone();
+                    backWall.scale.set(scaleX, scaleY, scaleZ);
+                    backWall.rotation.y = Math.PI;
+                    backWall.position.set(0, yOffset + wallHeight / 2, -wallDepth / 2);
+                    houseGroup.add(backWall);
+                    this.components.walls.push(backWall);
+                    
+                    // Left wall
+                    const leftWall = wallSVG.clone();
+                    leftWall.scale.set(wallDepth / size.x, scaleY, scaleZ);
+                    leftWall.rotation.y = Math.PI / 2;
+                    leftWall.position.set(-wallLength / 2, yOffset + wallHeight / 2, 0);
+                    houseGroup.add(leftWall);
+                    this.components.walls.push(leftWall);
+                    
+                    // Right wall
+                    const rightWall = wallSVG.clone();
+                    rightWall.scale.set(wallDepth / size.x, scaleY, scaleZ);
+                    rightWall.rotation.y = -Math.PI / 2;
+                    rightWall.position.set(wallLength / 2, yOffset + wallHeight / 2, 0);
+                    houseGroup.add(rightWall);
+                    this.components.walls.push(rightWall);
+                }
+            }
+            
+            async buildWindows() {
+                const { wallHeight, storyHeight, wallLength, wallDepth, stories } = this.config;
+                const windowSVG = await svgLoader.loadSVG(this.config.components.windowPath);
+                
+                // Get window SVG size
+                const box = new THREE.Box3().setFromObject(windowSVG);
+                const size = box.getSize(new THREE.Vector3());
+                
+                // Make windows reasonably sized (3 feet wide, 4 feet tall)
+                const windowWidth = 3;
+                const windowHeight = 4;
+                const scaleX = windowWidth / size.x;
+                const scaleY = windowHeight / size.y;
+                const scaleZ = 0.02;
+                
+                const windowSpacing = wallLength / 4; // Space windows evenly
+                
+                for (let story = 0; story < stories; story++) {
+                    const yOffset = story * storyHeight + wallHeight / 2;
+                    
+                    // Front wall windows
+                    for (let i = -1; i <= 1; i++) {
+                        const window = windowSVG.clone();
+                        window.scale.set(scaleX, scaleY, scaleZ);
+                        window.position.set(i * windowSpacing, yOffset, wallDepth / 2 + 0.1);
+                        window.rotation.y = 0;
+                        houseGroup.add(window);
+                        this.components.windows.push(window);
+                    }
+                    
+                    // Side wall windows
+                    const sideWindow1 = windowSVG.clone();
+                    sideWindow1.scale.set(scaleX, scaleY, scaleZ);
+                    sideWindow1.position.set(wallLength / 2 + 0.1, yOffset, 0);
+                    sideWindow1.rotation.y = -Math.PI / 2;
+                    houseGroup.add(sideWindow1);
+                    this.components.windows.push(sideWindow1);
+                    
+                    const sideWindow2 = windowSVG.clone();
+                    sideWindow2.scale.set(scaleX, scaleY, scaleZ);
+                    sideWindow2.position.set(-wallLength / 2 - 0.1, yOffset, 0);
+                    sideWindow2.rotation.y = Math.PI / 2;
+                    houseGroup.add(sideWindow2);
+                    this.components.windows.push(sideWindow2);
+                }
+            }
+            
+            buildRoof() {
+                const { wallLength, wallDepth, storyHeight, stories, roofPitch } = this.config;
+                const roofHeight = wallLength / 2 / (12 / roofPitch);
+                const yOffset = stories * storyHeight + 10;
+                
+                // Simple flat roof for modern style
+                const roofGeometry = new THREE.BoxGeometry(
+                    wallLength + 4,
+                    1,
+                    wallDepth + 4
+                );
+                
+                const roofMaterial = new THREE.MeshStandardMaterial({
+                    color: 0x2d2d2d,
+                    roughness: 0.9,
+                    metalness: 0.1
+                });
+                
+                const roof = new THREE.Mesh(roofGeometry, roofMaterial);
+                roof.position.set(0, yOffset, 0);
+                roof.castShadow = true;
+                houseGroup.add(roof);
+                this.components.roof = roof;
+            }
+        }
+        
+        // ============================================
+        // ROTATION CONTROLS
+        // ============================================
+        let isDragging = false;
+        let previousMousePosition = { x: 0, y: 0 };
+        let rotationVelocity = 0;
+        let currentRotation = 0;
+        
+        const container = document.getElementById('canvas-container');
+        
+        container.addEventListener('mousedown', (e) => {
+            isDragging = true;
+            container.classList.add('dragging');
+            previousMousePosition = { x: e.clientX, y: e.clientY };
+            rotationVelocity = 0;
+        });
+        
+        container.addEventListener('mousemove', (e) => {
+            if (!isDragging) return;
+            
+            const deltaX = e.clientX - previousMousePosition.x;
+            rotationVelocity = deltaX * 0.01;
+            currentRotation += rotationVelocity;
+            houseGroup.rotation.y = currentRotation;
+            
+            previousMousePosition = { x: e.clientX, y: e.clientY };
+        });
+        
+        container.addEventListener('mouseup', () => {
+            isDragging = false;
+            container.classList.remove('dragging');
+        });
+        
+        // Touch support
+        container.addEventListener('touchstart', (e) => {
+            isDragging = true;
+            const touch = e.touches[0];
+            previousMousePosition = { x: touch.clientX, y: touch.clientY };
+            rotationVelocity = 0;
+        });
+        
+        container.addEventListener('touchmove', (e) => {
+            if (!isDragging) return;
+            e.preventDefault();
+            
+            const touch = e.touches[0];
+            const deltaX = touch.clientX - previousMousePosition.x;
+            rotationVelocity = deltaX * 0.01;
+            currentRotation += rotationVelocity;
+            houseGroup.rotation.y = currentRotation;
+            
+            previousMousePosition = { x: touch.clientX, y: touch.clientY };
+        });
+        
+        container.addEventListener('touchend', () => {
+            isDragging = false;
+        });
+        
+        // ============================================
+        // UI HELPERS
+        // ============================================
+        function showStatus(message, isError = false) {
+            const statusContainer = document.getElementById('status-container');
+            const statusDiv = document.createElement('div');
+            statusDiv.className = isError ? 'status error' : 'status';
+            statusDiv.textContent = message;
+            statusContainer.appendChild(statusDiv);
+            
+            // Remove after 5 seconds
+            setTimeout(() => statusDiv.remove(), 5000);
+        }
+        
+        function hideLoading() {
+            const overlay = document.getElementById('loading-overlay');
+            overlay.classList.add('hidden');
+        }
+        
+        // ============================================
+        // ANIMATION LOOP
+        // ============================================
+        function animate() {
+            requestAnimationFrame(animate);
+            
+            // Apply momentum when not dragging
+            if (!isDragging && Math.abs(rotationVelocity) > 0.001) {
+                rotationVelocity *= 0.95; // Friction
+                currentRotation += rotationVelocity;
+                houseGroup.rotation.y = currentRotation;
+            }
+            
+            renderer.render(scene, camera);
+        }
+        
+        // ============================================
+        // WINDOW RESIZE
+        // ============================================
+        window.addEventListener('resize', () => {
+            const aspect = window.innerWidth / window.innerHeight;
+            camera.left = frustumSize * aspect / -2;
+            camera.right = frustumSize * aspect / 2;
+            camera.top = frustumSize / 2;
+            camera.bottom = frustumSize / -2;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+        
+        // ============================================
+        // INITIALIZE
+        // ============================================
+        async function init() {
+    try {
+        // Create site plot and add to houseGroup (not scene)
+        const plot = createSitePlot(
+            houseConfig.wallLength, 
+            houseConfig.wallDepth, 
+            houseConfig.state
+        );
+        houseGroup.add(plot); // Changed from scene.add(plot)
+        
+        // Build house
+        const builder = new HouseBuilder(houseConfig);
+        await builder.build();
+        
+        // Start animation
+        animate();
+    } catch (error) {
+        console.error('Error building house:', error);
+        showStatus('Error loading components: ' + error.message, true);
+        hideLoading();
+    }
+}
+        
+        init();
+    </script>
+</body>
+</html>
